@@ -272,60 +272,50 @@ class EventTap {
     private func resolveAXWindow(pid: pid_t, windowID: CGWindowID, frame: CGRect) -> AXUIElement? {
         let appElement = AXUIElementCreateApplication(pid)
 
-        // Method 1: Focused window of the target app
-        if let win = axAttribute(appElement, kAXFocusedWindowAttribute) as! AXUIElement? {
-            print("[Flingdows] AX: got focused window for pid=\(pid)")
-            return win
-        }
+        let focusedWindow = axElementAttribute(appElement, kAXFocusedWindowAttribute)
+        let mainWindow = axElementAttribute(appElement, kAXMainWindowAttribute)
 
-        // Method 2: Main window of the target app
-        if let win = axAttribute(appElement, kAXMainWindowAttribute) as! AXUIElement? {
-            print("[Flingdows] AX: got main window for pid=\(pid)")
-            return win
-        }
-
-        // Method 3: Enumerate windows, match by position
-        if let axWindows = axAttribute(appElement, kAXWindowsAttribute) as? [AXUIElement] {
-            // Try matching by position
-            for axWin in axWindows {
-                if let pos = axPosition(axWin) {
-                    if abs(pos.x - frame.origin.x) < 10 && abs(pos.y - frame.origin.y) < 10 {
-                        print("[Flingdows] AX: matched window by position")
-                        return axWin
-                    }
-                }
+        // Method 1: enumerate target app windows and match the CGWindow frame.
+        if let axWindows = axElementArrayAttribute(appElement, kAXWindowsAttribute) {
+            let candidates = axWindows.map { axWin in
+                AXWindowCandidate(
+                    element: axWin,
+                    position: axPosition(axWin),
+                    size: axSize(axWin),
+                    isFocused: focusedWindow.map { CFEqual(axWin, $0) } ?? false,
+                    isMain: mainWindow.map { CFEqual(axWin, $0) } ?? false
+                )
             }
-            // Fall back to first window that has a position attribute (is movable)
-            for axWin in axWindows {
-                if axPosition(axWin) != nil {
-                    print("[Flingdows] AX: using first movable window from list (\(axWindows.count) windows)")
-                    return axWin
-                }
+
+            if let candidate = WindowIdentity.bestCandidate(candidates, targetFrame: frame) {
+                print("[Flingdows] AX: matched dragged window by frame windowID=\(windowID)")
+                return candidate.element
             }
         }
 
-        // Method 4: Use the frontmost app (by mouseUp time, the clicked app should be frontmost)
-        if let frontApp = NSWorkspace.shared.frontmostApplication, frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            let frontElement = AXUIElementCreateApplication(frontApp.processIdentifier)
-            if let win = axAttribute(frontElement, kAXFocusedWindowAttribute) as! AXUIElement? {
-                print("[Flingdows] AX: got focused window from frontmost app (\(frontApp.localizedName ?? "?"))")
-                return win
-            }
-            if let win = axAttribute(frontElement, kAXMainWindowAttribute) as! AXUIElement? {
-                print("[Flingdows] AX: got main window from frontmost app (\(frontApp.localizedName ?? "?"))")
+        // Method 2: focused/main windows are acceptable only if their frame still matches the dragged CG window.
+        for (label, win) in [("focused", focusedWindow), ("main", mainWindow)] {
+            guard let win else { continue }
+            let score = WindowIdentity.frameScore(
+                candidatePosition: axPosition(win),
+                candidateSize: axSize(win),
+                targetFrame: frame
+            )
+            if score <= 24 {
+                print("[Flingdows] AX: matched \(label) window by frame score=\(Int(score))")
                 return win
             }
         }
 
-        // Method 5: Element at mouse position, walk up to window
+        // Method 3: Element at mouse position, walk up to a window owned by the same process.
         let mouse = currentMouseLocation()
-        if let win = axWindowAtPosition(Float(mouse.x), Float(mouse.y)) {
+        if let win = axWindowAtPosition(Float(mouse.x), Float(mouse.y), pid: pid) {
             print("[Flingdows] AX: found window via element-at-mouse-position")
             return win
         }
 
-        // Method 6: Element at window center, walk up to window
-        if let win = axWindowAtPosition(Float(frame.midX), Float(frame.midY)) {
+        // Method 4: Element at window center, walk up to a window owned by the same process.
+        if let win = axWindowAtPosition(Float(frame.midX), Float(frame.midY), pid: pid) {
             print("[Flingdows] AX: found window via element-at-window-center")
             return win
         }
@@ -349,14 +339,33 @@ class EventTap {
         return result == .success ? value : nil
     }
 
+    private func axElementAttribute(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+        axAttribute(element, attribute) as! AXUIElement?
+    }
+
+    private func axElementArrayAttribute(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
+        axAttribute(element, attribute) as? [AXUIElement]
+    }
+
     private func axPosition(_ element: AXUIElement) -> CGPoint? {
-        guard let val = axAttribute(element, kAXPositionAttribute) else { return nil }
+        guard let val = axAttribute(element, kAXPositionAttribute),
+              CFGetTypeID(val) == AXValueGetTypeID()
+        else { return nil }
         var pt = CGPoint.zero
-        AXValueGetValue(val as! AXValue, .cgPoint, &pt)
+        guard AXValueGetValue(val as! AXValue, .cgPoint, &pt) else { return nil }
         return pt
     }
 
-    private func axWindowAtPosition(_ x: Float, _ y: Float) -> AXUIElement? {
+    private func axSize(_ element: AXUIElement) -> CGSize? {
+        guard let val = axAttribute(element, kAXSizeAttribute),
+              CFGetTypeID(val) == AXValueGetTypeID()
+        else { return nil }
+        var size = CGSize.zero
+        guard AXValueGetValue(val as! AXValue, .cgSize, &size) else { return nil }
+        return size
+    }
+
+    private func axWindowAtPosition(_ x: Float, _ y: Float, pid: pid_t) -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
         var element: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, x, y, &element) == .success,
@@ -369,13 +378,20 @@ class EventTap {
             AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &role)
             let roleStr = (role as? String) ?? ""
             if roleStr == kAXWindowRole || roleStr == "AXSheet" {
-                return current
+                return axElement(current, belongsTo: pid) ? current : nil
             }
             var parent: AnyObject?
             guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success
             else { break }
-            current = (parent as! AXUIElement)
+            guard let parentElement = parent as! AXUIElement? else { break }
+            current = parentElement
         }
         return nil
+    }
+
+    private func axElement(_ element: AXUIElement, belongsTo pid: pid_t) -> Bool {
+        var ownerPID: pid_t = 0
+        guard AXUIElementGetPid(element, &ownerPID) == .success else { return false }
+        return ownerPID == pid
     }
 }
