@@ -1,5 +1,7 @@
 #!/bin/bash
 set -e
+set -u
+set -o pipefail
 
 APP_NAME="Flingdows"
 BUILD_DIR="build"
@@ -21,11 +23,18 @@ swiftc -O \
 # Copy Info.plist
 cp Info.plist "$APP_BUNDLE/Contents/"
 
-# Sign with Apple Development certificate + entitlements
-codesign --force --options runtime \
-    --entitlements Flingdows.entitlements \
-    --sign "Apple Development: ojsg123@gmail.com (WC378Z5696)" \
-    "$APP_BUNDLE"
+# Sign ad hoc by default so the project builds on any local machine.
+# Set SIGN_IDENTITY to an Apple Development identity for a hardened signed build.
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    codesign --force --options runtime \
+        --entitlements Flingdows.entitlements \
+        --sign "$SIGN_IDENTITY" \
+        "$APP_BUNDLE"
+fi
 
 echo ""
 echo "Build complete: $APP_BUNDLE"
