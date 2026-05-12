@@ -5,6 +5,7 @@ class PhysicsEngine {
     private var position: CGPoint = .zero
     private var velocity: CGPoint = .zero
     private var windowSize: CGSize = .zero
+    private(set) var windowID: CGWindowID = 0
 
     private var timer: DispatchSourceTimer?
     private var lastTime: TimeInterval = 0
@@ -17,7 +18,8 @@ class PhysicsEngine {
     private let minSpeed: CGFloat = 3.0
     private let settleThreshold: CGFloat = 0.5
 
-    func fling(window: AXUIElement, position: CGPoint, size: CGSize, velocity: CGPoint) {
+    func fling(windowID: CGWindowID, window: AXUIElement, position: CGPoint, size: CGSize, velocity: CGPoint) {
+        self.windowID = windowID
         self.window = window
         self.position = position
         self.velocity = velocity

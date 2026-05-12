@@ -114,6 +114,7 @@ class EventTap {
         trackedWindowID = windowID
         trackedPID = pid
         initialWindowPos = frame.origin
+        stopEngines(for: windowID)
         print("[Flingdows] mouseDown: tracking windowID=\(windowID) pid=\(pid) at (\(Int(frame.origin.x)), \(Int(frame.origin.y)))")
 
         startPolling()
@@ -174,8 +175,15 @@ class EventTap {
 
         print("[Flingdows] FLING! velocity=(\(Int(vel.x)), \(Int(vel.y))) speed=\(Int(speed))")
         let engine = PhysicsEngine()
-        engine.fling(window: axWindow, position: finalPos, size: currentFrame.size, velocity: vel)
+        engine.fling(windowID: windowID, window: axWindow, position: finalPos, size: currentFrame.size, velocity: vel)
         activeEngines.append(engine)
+    }
+
+    private func stopEngines(for windowID: CGWindowID) {
+        for engine in activeEngines where engine.windowID == windowID {
+            engine.stop()
+        }
+        activeEngines.removeAll { !$0.isRunning }
     }
 
     // MARK: - Polling
