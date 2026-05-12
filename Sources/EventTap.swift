@@ -202,8 +202,7 @@ class EventTap {
 
     private func currentMouseLocation() -> CGPoint {
         let ns = NSEvent.mouseLocation
-        let mainHeight = NSScreen.screens.first?.frame.height ?? 900
-        return CGPoint(x: ns.x, y: mainHeight - ns.y)
+        return CoordinateSpace.appKitMouseToAX(ns, displays: NSScreen.displayFrames)
     }
 
     // MARK: - Velocity

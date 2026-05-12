@@ -127,29 +127,6 @@ class PhysicsEngine {
             y: position.y + windowSize.height / 2
         )
 
-        let mainHeight = NSScreen.screens.first?.frame.height ?? 900
-
-        var best: CGRect?
-        var bestDist: CGFloat = .greatestFiniteMagnitude
-
-        for screen in NSScreen.screens {
-            let vf = screen.visibleFrame
-            // Convert from NSScreen coords (bottom-left origin) to AX coords (top-left origin)
-            let axRect = CGRect(
-                x: vf.minX,
-                y: mainHeight - vf.maxY,
-                width: vf.width,
-                height: vf.height
-            )
-
-            if axRect.contains(center) { return axRect }
-
-            let dx = max(axRect.minX - center.x, 0, center.x - axRect.maxX)
-            let dy = max(axRect.minY - center.y, 0, center.y - axRect.maxY)
-            let d = hypot(dx, dy)
-            if d < bestDist { bestDist = d; best = axRect }
-        }
-
-        return best ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        return CoordinateSpace.nearestVisibleAXRect(to: center, displays: NSScreen.displayFrames)
     }
 }
