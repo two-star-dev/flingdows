@@ -49,29 +49,22 @@ class PhysicsEngine {
 
         let bounds = screenBounds()
 
-        // --- Accumulate forces ---
+        let parameters = PhysicsParameters(
+            friction: airResistance,
+            edgeStiffness: springK,
+            springDamping: springDamping
+        )
+        let next = PhysicsModel.step(
+            state: PhysicsState(position: position, velocity: velocity),
+            size: windowSize,
+            bounds: bounds,
+            dt: dt,
+            parameters: parameters
+        )
+        position = next.position
+        velocity = next.velocity
 
-        // Air resistance (always active)
-        var fx: CGFloat = -airResistance * velocity.x
-        var fy: CGFloat = -airResistance * velocity.y
-
-        // Elastic spring at each screen edge
-        applySpring(edge: bounds.minX, pos: position.x,
-                     isMin: true, f: &fx, vel: velocity.x)
-        applySpring(edge: bounds.maxX, pos: position.x + windowSize.width,
-                     isMin: false, f: &fx, vel: velocity.x)
-        applySpring(edge: bounds.minY, pos: position.y,
-                     isMin: true, f: &fy, vel: velocity.y)
-        applySpring(edge: bounds.maxY, pos: position.y + windowSize.height,
-                     isMin: false, f: &fy, vel: velocity.y)
-
-        // Semi-implicit Euler integration (velocity first, then position)
-        velocity.x += fx * dt
-        velocity.y += fy * dt
-        position.x += velocity.x * dt
-        position.y += velocity.y * dt
-
-        setWindowPosition(position)
+        guard setWindowPosition(position) else { return }
 
         // --- Stop condition ---
         let speed = hypot(velocity.x, velocity.y)
@@ -85,36 +78,25 @@ class PhysicsEngine {
             // Snap to valid position and stop
             position.x = max(bounds.minX, min(position.x, bounds.maxX - windowSize.width))
             position.y = max(bounds.minY, min(position.y, bounds.maxY - windowSize.height))
-            setWindowPosition(position)
+            _ = setWindowPosition(position)
             stop()
-        }
-    }
-
-    // MARK: - Spring force
-
-    /// Applies a spring-damper force when `pos` crosses `edge`.
-    /// For min edges (left/top): activates when pos < edge.
-    /// For max edges (right/bottom): activates when pos > edge.
-    private func applySpring(edge: CGFloat, pos: CGFloat, isMin: Bool,
-                             f: inout CGFloat, vel: CGFloat) {
-        if isMin {
-            guard pos < edge else { return }
-            let overshoot = edge - pos
-            f += springK * overshoot - springDamping * vel
-        } else {
-            guard pos > edge else { return }
-            let overshoot = pos - edge
-            f += -(springK * overshoot) - springDamping * vel
         }
     }
 
     // MARK: - Window position
 
-    private func setWindowPosition(_ pos: CGPoint) {
-        guard let window = window else { return }
+    @discardableResult
+    private func setWindowPosition(_ pos: CGPoint) -> Bool {
+        guard let window = window else { return false }
         var p = pos
-        guard let val = AXValueCreate(.cgPoint, &p) else { return }
-        AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, val)
+        guard let val = AXValueCreate(.cgPoint, &p) else { return false }
+        let result = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, val)
+        if result != .success {
+            print("[Flingdows] AX move failed with error \(result.rawValue); stopping fling")
+            stop()
+            return false
+        }
+        return true
     }
 
     // MARK: - Screen bounds (AX coordinate system)
