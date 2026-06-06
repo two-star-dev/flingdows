@@ -23,6 +23,16 @@ enum CoordinateSpace {
         }
     }
 
+    static func axRectToAppKitScreenRect(_ rect: CGRect, displays: [DisplayFrame]) -> CGRect {
+        let union = displayUnion(displays)
+        return CGRect(
+            x: rect.minX,
+            y: union.maxY - rect.maxY,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
     static func nearestVisibleAXRect(to point: CGPoint, displays: [DisplayFrame]) -> CGRect {
         let rects = visibleAXRects(displays: displays)
         return rects.min { lhs, rhs in

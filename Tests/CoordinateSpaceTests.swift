@@ -33,6 +33,12 @@ struct CoordinateSpaceTests {
         let nearest = CoordinateSpace.nearestVisibleAXRect(to: CGPoint(x: -300, y: 100), displays: displays)
         assertEqual(nearest, CGRect(x: -1280, y: 60, width: 1280, height: 720))
 
+        let appKitRect = CoordinateSpace.axRectToAppKitScreenRect(
+            CGRect(x: 0, y: 25, width: 720, height: 425),
+            displays: displays
+        )
+        assertEqual(appKitRect, CGRect(x: 0, y: 450, width: 720, height: 425))
+
         print("CoordinateSpaceTests passed")
     }
 }

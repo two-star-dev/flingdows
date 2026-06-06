@@ -17,6 +17,8 @@ class EventTap {
 
     // Polling timer for mouse position during drag
     private var pollTimer: DispatchSourceTimer?
+    private let snapPreview = SnapPreviewController()
+    private var snapTracker = SnapTracker()
 
     func start() {
         let mask: CGEventMask =
@@ -101,6 +103,8 @@ class EventTap {
         trackedWindowID = 0
         trackedPID = 0
         samples = []
+        snapTracker.reset()
+        snapPreview.hide()
 
         let mouse = currentMouseLocation()
         initialMousePos = mouse
@@ -123,7 +127,10 @@ class EventTap {
     private func mouseUp(_ event: CGEvent) {
         stopPolling()
 
-        guard trackedWindowID != 0 else { return }
+        guard trackedWindowID != 0 else {
+            clearSnapPreview()
+            return
+        }
 
         let windowID = trackedWindowID
         let pid = trackedPID
@@ -133,6 +140,21 @@ class EventTap {
         // Get current window position from CGWindowList
         guard let currentFrame = frameForWindow(windowID) else {
             print("[Flingdows] mouseUp: can't find window \(windowID)")
+            clearSnapPreview()
+            return
+        }
+
+        let releaseSnap = snapDetection(for: currentFrame, timestamp: ProcessInfo.processInfo.systemUptime)
+        clearSnapPreview()
+
+        if let releaseSnap, releaseSnap.isArmed {
+            guard let axWindow = resolveAXWindow(pid: pid, windowID: windowID, frame: currentFrame) else {
+                print("[Flingdows] Could not get AX handle — cannot snap (is accessibility enabled?)")
+                return
+            }
+
+            print("[Flingdows] SNAP \(releaseSnap.target.zone) to \(releaseSnap.target.rect)")
+            _ = setWindowFrame(releaseSnap.target.rect, window: axWindow)
             return
         }
 
@@ -206,6 +228,7 @@ class EventTap {
         let now = ProcessInfo.processInfo.systemUptime
         samples.append((pos: mouse, time: now))
         if samples.count > 15 { samples.removeFirst() }
+        updateSnapPreview(timestamp: now)
     }
 
     private func currentMouseLocation() -> CGPoint {
@@ -228,6 +251,31 @@ class EventTap {
             x: (last.pos.x - first.pos.x) / dt,
             y: (last.pos.y - first.pos.y) / dt
         )
+    }
+
+    // MARK: - Snap preview
+
+    private func updateSnapPreview(timestamp: TimeInterval) {
+        guard trackedWindowID != 0,
+              let frame = frameForWindow(trackedWindowID),
+              let detection = snapDetection(for: frame, timestamp: timestamp)
+        else {
+            clearSnapPreview()
+            return
+        }
+
+        snapPreview.show(target: detection.target, progress: detection.progress)
+    }
+
+    private func snapDetection(for frame: CGRect, timestamp: TimeInterval) -> SnapDetection? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let bounds = CoordinateSpace.nearestVisibleAXRect(to: center, displays: NSScreen.displayFrames)
+        return snapTracker.update(windowFrame: frame, displayBounds: bounds, timestamp: timestamp)
+    }
+
+    private func clearSnapPreview() {
+        snapTracker.reset()
+        snapPreview.hide()
     }
 
     // MARK: - CGWindowList helpers
@@ -334,6 +382,30 @@ class EventTap {
         let role = (roleVal as? String) ?? "nil"
         print("[Flingdows] AX: all methods failed for pid=\(pid) appRole=\(role)")
         return nil
+    }
+
+    @discardableResult
+    private func setWindowFrame(_ frame: CGRect, window: AXUIElement) -> Bool {
+        var size = frame.size
+        var position = frame.origin
+
+        guard let sizeValue = AXValueCreate(.cgSize, &size),
+              let positionValue = AXValueCreate(.cgPoint, &position)
+        else { return false }
+
+        let sizeResult = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
+        if sizeResult != .success {
+            print("[Flingdows] AX snap resize failed with error \(sizeResult.rawValue)")
+            return false
+        }
+
+        let positionResult = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
+        if positionResult != .success {
+            print("[Flingdows] AX snap move failed with error \(positionResult.rawValue)")
+            return false
+        }
+
+        return true
     }
 
     // MARK: - AX utility helpers
