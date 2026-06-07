@@ -13,7 +13,14 @@ class EventTap {
     private var trackedPID: pid_t = 0
     private var initialMousePos: CGPoint = .zero
     private var initialWindowPos: CGPoint = .zero
+    private var grabOffset: CGPoint = .zero   // cursor's offset within the window at grab time
     private var samples: [(pos: CGPoint, time: TimeInterval)] = []
+
+    // Grab-anywhere drag state. When the activation modifier is held, Flingdows drives
+    // the window itself (active tap, consuming events) instead of letting macOS move it.
+    private var isDriving = false
+    private var drivenAXWindow: AXUIElement?
+    private var drivenSize: CGSize = .zero
 
     // Polling timer for mouse position during drag
     private var pollTimer: DispatchSourceTimer?
@@ -23,11 +30,16 @@ class EventTap {
     func start() {
         let mask: CGEventMask =
             (1 << CGEventType.leftMouseDown.rawValue)
+            | (1 << CGEventType.leftMouseDragged.rawValue)
             | (1 << CGEventType.leftMouseUp.rawValue)
 
         let callback: CGEventTapCallBack = { _, type, event, userInfo -> Unmanaged<CGEvent>? in
             let self_ = Unmanaged<EventTap>.fromOpaque(userInfo!).takeUnretainedValue()
-            self_.handle(type: type, event: event)
+            // Returning nil swallows the event so the app underneath never sees it —
+            // this is what lets us grab a window from its body without clicking through.
+            if self_.handle(type: type, event: event) {
+                return nil
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -36,7 +48,7 @@ class EventTap {
         var port = CGEvent.tapCreate(
             tap: .cghidEventTap,
             place: .headInsertEventTap,
-            options: .listenOnly,
+            options: .defaultTap,
             eventsOfInterest: mask,
             callback: callback,
             userInfo: selfPtr
@@ -47,7 +59,7 @@ class EventTap {
             port = CGEvent.tapCreate(
                 tap: .cgSessionEventTap,
                 place: .headInsertEventTap,
-                options: .listenOnly,
+                options: .defaultTap,
                 eventsOfInterest: mask,
                 callback: callback,
                 userInfo: selfPtr
@@ -76,26 +88,28 @@ class EventTap {
 
     // MARK: - Event routing
 
-    private func handle(type: CGEventType, event: CGEvent) {
+    /// Returns true if the event should be consumed (not passed to the app underneath).
+    private func handle(type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 print("[Flingdows] Re-enabled event tap.")
             }
-            return
+            return false
         }
-        guard isEnabled else { return }
+        guard isEnabled else { return false }
 
         switch type {
-        case .leftMouseDown:    mouseDown(event)
-        case .leftMouseUp:      mouseUp(event)
-        default: break
+        case .leftMouseDown:    return mouseDown(event)
+        case .leftMouseDragged: return isDriving   // swallow drags only while we drive the window
+        case .leftMouseUp:      return mouseUp(event)
+        default: return false
         }
     }
 
     // MARK: - Mouse handlers
 
-    private func mouseDown(_ event: CGEvent) {
+    private func mouseDown(_ event: CGEvent) -> Bool {
         // Clean up finished engines but let active ones keep running
         activeEngines.removeAll { !$0.isRunning }
         stopPolling()
@@ -105,6 +119,8 @@ class EventTap {
         samples = []
         snapTracker.reset()
         snapPreview.hide()
+        isDriving = false
+        drivenAXWindow = nil
 
         let mouse = currentMouseLocation()
         initialMousePos = mouse
@@ -112,24 +128,48 @@ class EventTap {
         // Find window under cursor using CGWindowList (always works, no AX needed)
         guard let (windowID, pid, frame) = windowInfoUnderMouse(mouse) else {
             print("[Flingdows] mouseDown: no window under cursor")
-            return
+            return false
         }
 
         trackedWindowID = windowID
         trackedPID = pid
         initialWindowPos = frame.origin
+        grabOffset = CGPoint(x: mouse.x - frame.origin.x, y: mouse.y - frame.origin.y)
+        drivenSize = frame.size
         stopEngines(for: windowID)
-        print("[Flingdows] mouseDown: tracking windowID=\(windowID) pid=\(pid) at (\(Int(frame.origin.x)), \(Int(frame.origin.y)))")
 
+        // Grab-anywhere: once the activation modifier is held over a window, Flingdows owns
+        // the ENTIRE drag and consumes every event, so the app never selects text or moves
+        // its caret. We try to resolve the movable AX handle here, but arming does NOT depend
+        // on it — if it's nil we still take over (and retry resolving in the poll) rather than
+        // fall through to native behavior. Gating consumption on AX success was the bug that
+        // let TextEdit block-select on ⌥-drag.
+        if let chord = Settings.shared.grabModifier.requiredFlags, event.flags.contains(chord) {
+            isDriving = true
+            drivenAXWindow = resolveDrivenWindow(pid: pid, windowID: windowID, frame: frame, mouse: mouse)
+            if let ax = drivenAXWindow {
+                AXUIElementPerformAction(ax, kAXRaiseAction as CFString)  // bring it forward
+            }
+            print("[Flingdows] GRAB (driven) windowID=\(windowID) pid=\(pid) ax=\(drivenAXWindow != nil)")
+            startPolling()
+            return true   // consume the click so the app underneath ignores it
+        }
+
+        print("[Flingdows] mouseDown: tracking windowID=\(windowID) pid=\(pid) (passive)")
         startPolling()
+        return false
     }
 
-    private func mouseUp(_ event: CGEvent) {
+    private func mouseUp(_ event: CGEvent) -> Bool {
         stopPolling()
+
+        if isDriving {
+            return finishDrivenDrag()
+        }
 
         guard trackedWindowID != 0 else {
             clearSnapPreview()
-            return
+            return false
         }
 
         let windowID = trackedWindowID
@@ -141,7 +181,7 @@ class EventTap {
         guard let currentFrame = frameForWindow(windowID) else {
             print("[Flingdows] mouseUp: can't find window \(windowID)")
             clearSnapPreview()
-            return
+            return false
         }
 
         let releaseSnap = snapDetection(for: currentFrame, timestamp: ProcessInfo.processInfo.systemUptime)
@@ -150,12 +190,12 @@ class EventTap {
         if let releaseSnap, releaseSnap.isArmed {
             guard let axWindow = resolveAXWindow(pid: pid, windowID: windowID, frame: currentFrame) else {
                 print("[Flingdows] Could not get AX handle — cannot snap (is accessibility enabled?)")
-                return
+                return false
             }
 
             print("[Flingdows] SNAP \(releaseSnap.target.zone) to \(releaseSnap.target.rect)")
             _ = setWindowFrame(releaseSnap.target.rect, window: axWindow)
-            return
+            return false
         }
 
         let finalPos = currentFrame.origin
@@ -170,13 +210,13 @@ class EventTap {
 
         if mouseDist < 10 || windowDist < 5 {
             print("[Flingdows] Not a drag (too small)")
-            return
+            return false
         }
 
         let drift = hypot(mouseDelta.x - windowDelta.x, mouseDelta.y - windowDelta.y)
         if drift > max(mouseDist * 0.5, 40) {
             print("[Flingdows] Not a window drag (drift=\(Int(drift)))")
-            return
+            return false
         }
 
         let rawVel = computeVelocity()
@@ -186,19 +226,66 @@ class EventTap {
 
         if speed < 80 {
             print("[Flingdows] Release too slow (speed=\(Int(speed)))")
-            return
+            return false
         }
 
         // Now we need an AXUIElement to move the window. Try multiple methods.
         guard let axWindow = resolveAXWindow(pid: pid, windowID: windowID, frame: currentFrame) else {
             print("[Flingdows] Could not get AX handle — cannot fling (is accessibility enabled?)")
-            return
+            return false
         }
 
         print("[Flingdows] FLING! velocity=(\(Int(vel.x)), \(Int(vel.y))) speed=\(Int(speed))")
         let engine = PhysicsEngine()
         engine.fling(windowID: windowID, window: axWindow, position: finalPos, size: currentFrame.size, velocity: vel)
         activeEngines.append(engine)
+        return false
+    }
+
+    /// Release handler for a driven (grab-anywhere) drag. The window has been following the
+    /// cursor via AX, so we compute its final frame from our own math rather than CGWindowList
+    /// (which can lag a frame behind). Snaps if armed, otherwise flings on a fast release.
+    private func finishDrivenDrag() -> Bool {
+        isDriving = false
+        let ax = drivenAXWindow
+        drivenAXWindow = nil
+        let windowID = trackedWindowID
+        trackedWindowID = 0
+        trackedPID = 0
+
+        guard let ax = ax else {
+            clearSnapPreview()
+            return true
+        }
+
+        let mouse = currentMouseLocation()
+        let origin = CGPoint(x: initialWindowPos.x + (mouse.x - initialMousePos.x),
+                             y: initialWindowPos.y + (mouse.y - initialMousePos.y))
+        let frame = CGRect(origin: origin, size: drivenSize)
+        let now = ProcessInfo.processInfo.systemUptime
+
+        let releaseSnap = snapDetection(for: frame, timestamp: now)
+        clearSnapPreview()
+
+        if let releaseSnap, releaseSnap.isArmed {
+            print("[Flingdows] SNAP (driven) \(releaseSnap.target.zone) to \(releaseSnap.target.rect)")
+            _ = setWindowFrame(releaseSnap.target.rect, window: ax)
+            return true
+        }
+
+        let rawVel = computeVelocity()
+        let strength = Settings.shared.flingStrength
+        let vel = CGPoint(x: rawVel.x * strength, y: rawVel.y * strength)
+        let speed = hypot(vel.x, vel.y)
+
+        // Slow release just leaves the window where it was dragged (hand-tool reposition).
+        if speed >= 80 {
+            print("[Flingdows] FLING (driven)! velocity=(\(Int(vel.x)), \(Int(vel.y))) speed=\(Int(speed))")
+            let engine = PhysicsEngine()
+            engine.fling(windowID: windowID, window: ax, position: origin, size: drivenSize, velocity: vel)
+            activeEngines.append(engine)
+        }
+        return true
     }
 
     private func stopEngines(for windowID: CGWindowID) {
@@ -228,7 +315,39 @@ class EventTap {
         let now = ProcessInfo.processInfo.systemUptime
         samples.append((pos: mouse, time: now))
         if samples.count > 15 { samples.removeFirst() }
-        updateSnapPreview(timestamp: now)
+
+        if isDriving {
+            // Resolve the AX handle lazily if mouse-down couldn't (e.g. window wasn't focused yet).
+            if drivenAXWindow == nil {
+                drivenAXWindow = resolveDrivenWindow(
+                    pid: trackedPID, windowID: trackedWindowID,
+                    frame: CGRect(origin: initialWindowPos, size: drivenSize), mouse: mouse)
+                if let ax = drivenAXWindow {
+                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                    print("[Flingdows] GRAB: AX resolved lazily for windowID=\(trackedWindowID)")
+                }
+            }
+            guard let ax = drivenAXWindow else { return }
+            // We own the motion: move the window 1:1 with the cursor, then preview snap
+            // from the frame we know (not CGWindowList, which can trail the AX move).
+            let origin = CGPoint(x: initialWindowPos.x + (mouse.x - initialMousePos.x),
+                                 y: initialWindowPos.y + (mouse.y - initialMousePos.y))
+            setWindowPosition(origin, window: ax)
+            if let detection = snapDetection(for: CGRect(origin: origin, size: drivenSize), timestamp: now) {
+                snapPreview.show(target: detection.target, progress: detection.progress)
+            } else {
+                clearSnapPreview()
+            }
+        } else {
+            updateSnapPreview(timestamp: now)
+        }
+    }
+
+    /// Move a window without resizing it — used every frame during a driven drag.
+    private func setWindowPosition(_ origin: CGPoint, window: AXUIElement) {
+        var p = origin
+        guard let value = AXValueCreate(.cgPoint, &p) else { return }
+        AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value)
     }
 
     private func currentMouseLocation() -> CGPoint {
@@ -268,9 +387,11 @@ class EventTap {
     }
 
     private func snapDetection(for frame: CGRect, timestamp: TimeInterval) -> SnapDetection? {
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-        let bounds = CoordinateSpace.nearestVisibleAXRect(to: center, displays: NSScreen.displayFrames)
-        return snapTracker.update(windowFrame: frame, displayBounds: bounds, timestamp: timestamp)
+        // Snap is driven by the locked grab point (the spot the cursor caught the window),
+        // not the window frame — so which corner/edge YOU point at decides the zone.
+        let lockedPoint = CGPoint(x: frame.origin.x + grabOffset.x, y: frame.origin.y + grabOffset.y)
+        let bounds = CoordinateSpace.nearestVisibleAXRect(to: lockedPoint, displays: NSScreen.displayFrames)
+        return snapTracker.update(point: lockedPoint, displayBounds: bounds, timestamp: timestamp)
     }
 
     private func clearSnapPreview() {
@@ -323,6 +444,41 @@ class EventTap {
     }
 
     // MARK: - AX resolution (only needed for moving)
+
+    /// AX resolution tuned for grab-anywhere. We know the exact cursor location, so the
+    /// element directly under it is the most reliable handle across window types — panels,
+    /// dialogs, sheets, document windows, browser/Electron windows — many of which the
+    /// frame-matching path misses. Falls back to frame matching if hit-testing fails.
+    private func resolveDrivenWindow(pid: pid_t, windowID: CGWindowID, frame: CGRect, mouse: CGPoint) -> AXUIElement? {
+        if let win = axWindowAtPositionAnyApp(Float(mouse.x), Float(mouse.y)) {
+            return win
+        }
+        return resolveAXWindow(pid: pid, windowID: windowID, frame: frame)
+    }
+
+    /// Hit-test the system-wide element at a screen point and walk up to its enclosing window,
+    /// regardless of which app owns it. This is what makes grab-anywhere window-type agnostic.
+    private func axWindowAtPositionAnyApp(_ x: Float, _ y: Float) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, x, y, &element) == .success,
+              let el = element else { return nil }
+
+        var current = el
+        for _ in 0..<20 {
+            var role: AnyObject?
+            AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &role)
+            let roleStr = (role as? String) ?? ""
+            if roleStr == kAXWindowRole || roleStr == "AXSheet" || roleStr == "AXDialog" {
+                return current
+            }
+            var parent: AnyObject?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,
+                  let parentElement = parent as! AXUIElement? else { break }
+            current = parentElement
+        }
+        return nil
+    }
 
     /// Try every method we have to get a movable AXUIElement for the target window.
     private func resolveAXWindow(pid: pid_t, windowID: CGWindowID, frame: CGRect) -> AXUIElement? {

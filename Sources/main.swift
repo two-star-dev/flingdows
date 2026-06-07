@@ -69,6 +69,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         toggleItem.state = .on
         menu.addItem(toggleItem)
 
+        // Grab Anywhere: which modifier lets you fling a window from any point on its body,
+        // not just the title bar. Off keeps the default title-bar-only behavior.
+        let grabItem = NSMenuItem(title: "Grab Anywhere", action: nil, keyEquivalent: "")
+        let grabMenu = NSMenu()
+        for mod in FlingModifier.allCases {
+            let modItem = NSMenuItem(title: mod.label, action: #selector(setGrabModifier(_:)), keyEquivalent: "")
+            modItem.target = self
+            modItem.representedObject = mod.rawValue
+            modItem.state = (Settings.shared.grabModifier == mod) ? .on : .off
+            grabMenu.addItem(modItem)
+        }
+        grabItem.submenu = grabMenu
+        menu.addItem(grabItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // Settings header
@@ -90,15 +104,42 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(resetItem)
 
         menu.addItem(NSMenuItem.separator())
+
+        let aboutItem = NSMenuItem(title: "Made by ogbuilds", action: #selector(openOgbuilds(_:)), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
+        let xItem = NSMenuItem(title: "@ogbuilds on X", action: #selector(openOgbuildsX(_:)), keyEquivalent: "")
+        xItem.target = self
+        menu.addItem(xItem)
+
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit Flingdows", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
         statusItem.menu = menu
+    }
+
+    @objc private func openOgbuilds(_ sender: NSMenuItem) {
+        NSWorkspace.shared.open(URL(string: "https://ogbuilds.app")!)
+    }
+
+    @objc private func openOgbuildsX(_ sender: NSMenuItem) {
+        NSWorkspace.shared.open(URL(string: "https://x.com/ogbuilds")!)
     }
 
     @objc private func toggleEnabled(_ sender: NSMenuItem) {
         let nowEnabled = sender.state != .on
         sender.state = nowEnabled ? .on : .off
         eventTap.isEnabled = nowEnabled
+    }
+
+    @objc private func setGrabModifier(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mod = FlingModifier(rawValue: raw) else { return }
+        Settings.shared.grabModifier = mod
+        for item in sender.menu?.items ?? [] {
+            item.state = (item.representedObject as? String == raw) ? .on : .off
+        }
     }
 
     @objc private func resetDefaults(_ sender: NSMenuItem) {
@@ -169,6 +210,7 @@ class SliderMenuItem: NSMenuItem {
     }
 }
 
+setbuf(stdout, nil)  // unbuffered so [Flingdows] logs flush live when redirected to a file
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

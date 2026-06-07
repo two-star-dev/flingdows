@@ -1,4 +1,44 @@
 import Foundation
+import CoreGraphics
+
+/// How a grab-anywhere drag is armed. This is *activation* (input config), not a mode —
+/// it decides whether Flingdows takes over a drag, independent of what the physics then does.
+enum FlingModifier: String, CaseIterable {
+    case off
+    case shift           // ⇧
+    case option          // ⌥
+    case control         // ⌃
+    case shiftCommand    // ⇧⌘
+    case controlOption   // ⌃⌥
+    case commandOption   // ⌘⌥
+
+    var label: String {
+        switch self {
+        case .off:           return "Off (title bar only)"
+        case .shift:         return "\u{21E7} Shift"
+        case .option:        return "\u{2325} Option"
+        case .control:       return "\u{2303} Control"
+        case .shiftCommand:  return "\u{21E7}\u{2318} Shift-Command"
+        case .controlOption: return "\u{2303}\u{2325} Control-Option"
+        case .commandOption: return "\u{2318}\u{2325} Command-Option"
+        }
+    }
+
+    /// Every flag that must be present for grab-anywhere to arm. A chord requires all of
+    /// its bits, so two-key combos almost never collide with an app's own drag gestures —
+    /// single-modifier drags (⌥-select, etc.) pass straight through untouched.
+    var requiredFlags: CGEventFlags? {
+        switch self {
+        case .off:           return nil
+        case .shift:         return .maskShift
+        case .option:        return .maskAlternate
+        case .control:       return .maskControl
+        case .shiftCommand:  return [.maskShift, .maskCommand]
+        case .controlOption: return [.maskControl, .maskAlternate]
+        case .commandOption: return [.maskCommand, .maskAlternate]
+        }
+    }
+}
 
 class Settings {
     static let shared = Settings()
@@ -20,6 +60,14 @@ class Settings {
     static let all: [Param] = [flingStrength, friction, edgeStiffness, elasticity]
 
     private init() {}
+
+    // Grab-anywhere activation chord. Defaults to ⇧⌘ — a two-key combo no app binds to a
+    // mouse drag, so single-modifier app gestures (⌥-block-select, etc.) keep working.
+    private let grabModifierKey = "grabModifier"
+    var grabModifier: FlingModifier {
+        get { FlingModifier(rawValue: UserDefaults.standard.string(forKey: grabModifierKey) ?? "") ?? .shiftCommand }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: grabModifierKey) }
+    }
 
     func value(for param: Param) -> Double {
         let ud = UserDefaults.standard

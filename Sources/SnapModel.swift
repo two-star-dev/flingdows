@@ -3,6 +3,7 @@ import Cocoa
 enum SnapZone: Equatable {
     case leftHalf
     case rightHalf
+    case maximize
     case topLeftQuarter
     case topRightQuarter
     case bottomLeftQuarter
@@ -12,7 +13,7 @@ enum SnapZone: Equatable {
         switch self {
         case .topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter:
             return true
-        case .leftHalf, .rightHalf:
+        case .leftHalf, .rightHalf, .maximize:
             return false
         }
     }
@@ -24,9 +25,12 @@ struct SnapParameters {
     let sideHoldDuration: TimeInterval
     let cornerPreviewDuration: TimeInterval
 
+    // Distances are measured from the locked grab point to the screen edges.
+    // edgeTriggerDistance: how close the point must get to an edge to arm a half / maximize.
+    // cornerTriggerDistance: size of the corner box that arms a quarter.
     static let `default` = SnapParameters(
-        edgeTriggerDistance: 18,
-        cornerTriggerDistance: 96,
+        edgeTriggerDistance: 30,
+        cornerTriggerDistance: 120,
         sideHoldDuration: 0.35,
         cornerPreviewDuration: 0.16
     )
@@ -51,13 +55,15 @@ struct SnapTracker {
     private var activeTarget: SnapTarget?
     private var targetStartedAt: TimeInterval?
 
+    /// `point` is the locked grab point in AX/display coordinates — the spot on the window
+    /// that was under the cursor when it was caught, which stays under the cursor as it moves.
     mutating func update(
-        windowFrame: CGRect,
+        point: CGPoint,
         displayBounds: CGRect,
         timestamp: TimeInterval,
         parameters: SnapParameters = .default
     ) -> SnapDetection? {
-        guard let target = SnapModel.candidate(for: windowFrame, in: displayBounds, parameters: parameters) else {
+        guard let target = SnapModel.candidate(forPoint: point, in: displayBounds, parameters: parameters) else {
             reset()
             return nil
         }
@@ -82,26 +88,32 @@ struct SnapTracker {
 }
 
 enum SnapModel {
-    static func candidate(for windowFrame: CGRect, in displayBounds: CGRect, parameters: SnapParameters = .default) -> SnapTarget? {
-        let horizontal = horizontalEdge(for: windowFrame, in: displayBounds, triggerDistance: parameters.edgeTriggerDistance)
-        let vertical = verticalEdge(for: windowFrame, in: displayBounds, triggerDistance: parameters.cornerTriggerDistance)
+    /// Decide the snap zone from where the locked grab point sits relative to the display:
+    /// corner boxes win first (quarters), then the top edge maximizes, then the left/right
+    /// edges give halves. Everything else (the broad middle) is no-snap.
+    static func candidate(forPoint p: CGPoint, in bounds: CGRect, parameters: SnapParameters = .default) -> SnapTarget? {
+        let edge = parameters.edgeTriggerDistance
+        let corner = parameters.cornerTriggerDistance
 
-        switch (horizontal, vertical) {
-        case (.left?, .top?):
-            return SnapTarget(zone: .topLeftQuarter, displayBounds: displayBounds)
-        case (.left?, .bottom?):
-            return SnapTarget(zone: .bottomLeftQuarter, displayBounds: displayBounds)
-        case (.right?, .top?):
-            return SnapTarget(zone: .topRightQuarter, displayBounds: displayBounds)
-        case (.right?, .bottom?):
-            return SnapTarget(zone: .bottomRightQuarter, displayBounds: displayBounds)
-        case (.left?, nil):
-            return SnapTarget(zone: .leftHalf, displayBounds: displayBounds)
-        case (.right?, nil):
-            return SnapTarget(zone: .rightHalf, displayBounds: displayBounds)
-        default:
-            return nil
-        }
+        let nearLeftEdge = p.x <= bounds.minX + edge
+        let nearRightEdge = p.x >= bounds.maxX - edge
+        let nearTopEdge = p.y <= bounds.minY + edge
+
+        let inLeftColumn = p.x <= bounds.minX + corner
+        let inRightColumn = p.x >= bounds.maxX - corner
+        let inTopRow = p.y <= bounds.minY + corner
+        let inBottomRow = p.y >= bounds.maxY - corner
+
+        func target(_ zone: SnapZone) -> SnapTarget { SnapTarget(zone: zone, displayBounds: bounds) }
+
+        if inLeftColumn && inTopRow { return target(.topLeftQuarter) }
+        if inRightColumn && inTopRow { return target(.topRightQuarter) }
+        if inLeftColumn && inBottomRow { return target(.bottomLeftQuarter) }
+        if inRightColumn && inBottomRow { return target(.bottomRightQuarter) }
+        if nearTopEdge { return target(.maximize) }
+        if nearLeftEdge { return target(.leftHalf) }
+        if nearRightEdge { return target(.rightHalf) }
+        return nil
     }
 
     static func targetRect(for zone: SnapZone, in bounds: CGRect) -> CGRect {
@@ -109,6 +121,8 @@ enum SnapModel {
         let halfHeight = bounds.height / 2
 
         switch zone {
+        case .maximize:
+            return bounds
         case .leftHalf:
             return CGRect(x: bounds.minX, y: bounds.minY, width: halfWidth, height: bounds.height)
         case .rightHalf:
@@ -123,50 +137,4 @@ enum SnapModel {
             return CGRect(x: bounds.midX, y: bounds.midY, width: halfWidth, height: halfHeight)
         }
     }
-
-    private static func horizontalEdge(for frame: CGRect, in bounds: CGRect, triggerDistance: CGFloat) -> HorizontalEdge? {
-        let touchesLeft = frame.minX <= bounds.minX + triggerDistance
-        let touchesRight = frame.maxX >= bounds.maxX - triggerDistance
-
-        switch (touchesLeft, touchesRight) {
-        case (true, false):
-            return .left
-        case (false, true):
-            return .right
-        case (true, true):
-            let leftDistance = abs(frame.minX - bounds.minX)
-            let rightDistance = abs(bounds.maxX - frame.maxX)
-            return leftDistance <= rightDistance ? .left : .right
-        case (false, false):
-            return nil
-        }
-    }
-
-    private static func verticalEdge(for frame: CGRect, in bounds: CGRect, triggerDistance: CGFloat) -> VerticalEdge? {
-        let touchesTop = frame.minY <= bounds.minY + triggerDistance
-        let touchesBottom = frame.maxY >= bounds.maxY - triggerDistance
-
-        switch (touchesTop, touchesBottom) {
-        case (true, false):
-            return .top
-        case (false, true):
-            return .bottom
-        case (true, true):
-            let topDistance = abs(frame.minY - bounds.minY)
-            let bottomDistance = abs(bounds.maxY - frame.maxY)
-            return topDistance <= bottomDistance ? .top : .bottom
-        case (false, false):
-            return nil
-        }
-    }
-}
-
-private enum HorizontalEdge {
-    case left
-    case right
-}
-
-private enum VerticalEdge {
-    case top
-    case bottom
 }

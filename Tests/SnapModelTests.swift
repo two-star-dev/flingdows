@@ -14,8 +14,8 @@ func assertEqual(_ actual: CGRect, _ expected: CGRect, file: StaticString = #fil
 @main
 struct SnapModelTests {
     static func main() {
-        let bounds = CGRect(x: 0, y: 25, width: 1440, height: 850)
-        let params = SnapParameters(edgeTriggerDistance: 18, cornerTriggerDistance: 96, sideHoldDuration: 0.35, cornerPreviewDuration: 0.16)
+        let bounds = CGRect(x: 0, y: 25, width: 1440, height: 850)   // minX 0, maxX 1440, minY 25, maxY 875
+        let params = SnapParameters(edgeTriggerDistance: 30, cornerTriggerDistance: 120, sideHoldDuration: 0.35, cornerPreviewDuration: 0.16)
 
         assertEqual(
             SnapModel.targetRect(for: .topLeftQuarter, in: bounds),
@@ -29,33 +29,35 @@ struct SnapModelTests {
             SnapModel.targetRect(for: .rightHalf, in: bounds),
             CGRect(x: 720, y: 25, width: 720, height: 850)
         )
+        assertEqual(SnapModel.targetRect(for: .maximize, in: bounds), bounds)
 
-        let topLeftFrame = CGRect(x: 8, y: 30, width: 500, height: 300)
-        precondition(SnapModel.candidate(for: topLeftFrame, in: bounds, parameters: params)?.zone == .topLeftQuarter)
-
-        let bottomRightFrame = CGRect(x: 940, y: 560, width: 500, height: 310)
-        precondition(SnapModel.candidate(for: bottomRightFrame, in: bounds, parameters: params)?.zone == .bottomRightQuarter)
-
-        let centeredFrame = CGRect(x: 400, y: 250, width: 500, height: 300)
-        precondition(SnapModel.candidate(for: centeredFrame, in: bounds, parameters: params) == nil)
+        // Locked-point detection: which corner/edge the point sits in decides the zone.
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 10, y: 30), in: bounds, parameters: params)?.zone == .topLeftQuarter)
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 1432, y: 860), in: bounds, parameters: params)?.zone == .bottomRightQuarter)
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 720, y: 450), in: bounds, parameters: params) == nil)         // dead center
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 720, y: 30), in: bounds, parameters: params)?.zone == .maximize)  // top center
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 5, y: 450), in: bounds, parameters: params)?.zone == .leftHalf)    // left middle
+        precondition(SnapModel.candidate(forPoint: CGPoint(x: 1438, y: 450), in: bounds, parameters: params)?.zone == .rightHalf) // right middle
 
         var tracker = SnapTracker()
-        let sideFrame = CGRect(x: 4, y: 240, width: 500, height: 300)
-        let firstSide = tracker.update(windowFrame: sideFrame, displayBounds: bounds, timestamp: 10, parameters: params)
+        let leftPoint = CGPoint(x: 5, y: 450)
+        let firstSide = tracker.update(point: leftPoint, displayBounds: bounds, timestamp: 10, parameters: params)
         precondition(firstSide?.target.zone == .leftHalf)
-        precondition(firstSide?.isArmed == false)
+        precondition(firstSide?.isArmed == false)   // halves need the hold
         assertClose(firstSide?.progress ?? -1, 0)
 
-        let heldSide = tracker.update(windowFrame: sideFrame, displayBounds: bounds, timestamp: 10.35, parameters: params)
+        let heldSide = tracker.update(point: leftPoint, displayBounds: bounds, timestamp: 10.35, parameters: params)
         precondition(heldSide?.target.zone == .leftHalf)
         precondition(heldSide?.isArmed == true)
         assertClose(heldSide?.progress ?? -1, 1)
 
-        let cornerFrame = CGRect(x: 4, y: 28, width: 500, height: 300)
-        let corner = tracker.update(windowFrame: cornerFrame, displayBounds: bounds, timestamp: 11, parameters: params)
+        let corner = tracker.update(point: CGPoint(x: 10, y: 30), displayBounds: bounds, timestamp: 11, parameters: params)
         precondition(corner?.target.zone == .topLeftQuarter)
-        precondition(corner?.isArmed == true)
-        assertClose(corner?.progress ?? -1, 0)
+        precondition(corner?.isArmed == true)       // corners arm instantly
+
+        let topFirst = tracker.update(point: CGPoint(x: 720, y: 30), displayBounds: bounds, timestamp: 12, parameters: params)
+        precondition(topFirst?.target.zone == .maximize)
+        precondition(topFirst?.isArmed == false)    // maximize is a non-corner edge → needs the hold
 
         print("SnapModelTests passed")
     }

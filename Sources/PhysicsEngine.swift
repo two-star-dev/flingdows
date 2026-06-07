@@ -17,6 +17,7 @@ class PhysicsEngine {
     private var springDamping: CGFloat { Settings.shared.springDamping }
     private let minSpeed: CGFloat = 3.0
     private let settleThreshold: CGFloat = 0.5
+    private let offscreenAllowance: CGFloat = 1.0 / 3.0   // window may slide ⅓ off before the edge resists
 
     func fling(windowID: CGWindowID, window: AXUIElement, position: CGPoint, size: CGSize, velocity: CGPoint) {
         self.windowID = windowID
@@ -61,7 +62,8 @@ class PhysicsEngine {
             size: windowSize,
             bounds: bounds,
             dt: dt,
-            parameters: parameters
+            parameters: parameters,
+            offscreenAllowance: offscreenAllowance
         )
         position = next.position
         velocity = next.velocity
@@ -69,15 +71,20 @@ class PhysicsEngine {
         guard setWindowPosition(position) else { return }
 
         // --- Stop condition ---
+        // Settle once the window is slow AND no longer past the ⅓ give-zone. Excluding the
+        // give-zone keeps the overshoot apex (where speed momentarily hits ~0 while the window
+        // is flung far off-screen) from prematurely ending the bounce. On settle we always
+        // clamp fully on-screen so a window never comes to rest hanging off an edge.
         let speed = hypot(velocity.x, velocity.y)
-        let inBounds =
-            position.x >= bounds.minX - settleThreshold
-            && position.x + windowSize.width <= bounds.maxX + settleThreshold
-            && position.y >= bounds.minY - settleThreshold
-            && position.y + windowSize.height <= bounds.maxY + settleThreshold
+        let allowX = windowSize.width * offscreenAllowance
+        let allowY = windowSize.height * offscreenAllowance
+        let beyondGiveZone =
+            position.x < bounds.minX - allowX - settleThreshold
+            || position.x + windowSize.width > bounds.maxX + allowX + settleThreshold
+            || position.y < bounds.minY - allowY - settleThreshold
+            || position.y + windowSize.height > bounds.maxY + allowY + settleThreshold
 
-        if speed < minSpeed && inBounds {
-            // Snap to valid position and stop
+        if speed < minSpeed && !beyondGiveZone {
             position.x = max(bounds.minX, min(position.x, bounds.maxX - windowSize.width))
             position.y = max(bounds.minY, min(position.y, bounds.maxY - windowSize.height))
             _ = setWindowPosition(position)
