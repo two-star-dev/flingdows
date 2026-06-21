@@ -474,8 +474,10 @@ class EventTap {
             }
             var parent: AnyObject?
             guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,
-                  let parentElement = parent as! AXUIElement? else { break }
-            current = parentElement
+                  let parentObject = parent,
+                  CFGetTypeID(parentObject) == AXUIElementGetTypeID() else { break }
+            // Safe: CFTypeID confirmed to be AXUIElement above.
+            current = parentObject as! AXUIElement
         }
         return nil
     }
@@ -576,7 +578,10 @@ class EventTap {
     }
 
     private func axElementAttribute(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
-        axAttribute(element, attribute) as! AXUIElement?
+        guard let value = axAttribute(element, attribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        // Safe: CFTypeID confirmed to be AXUIElement above.
+        return (value as! AXUIElement)
     }
 
     private func axElementArrayAttribute(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
@@ -587,8 +592,10 @@ class EventTap {
         guard let val = axAttribute(element, kAXPositionAttribute),
               CFGetTypeID(val) == AXValueGetTypeID()
         else { return nil }
+        // Safe: CFTypeID confirmed to be AXValue above.
+        let axValue = val as! AXValue
         var pt = CGPoint.zero
-        guard AXValueGetValue(val as! AXValue, .cgPoint, &pt) else { return nil }
+        guard AXValueGetValue(axValue, .cgPoint, &pt) else { return nil }
         return pt
     }
 
@@ -596,8 +603,10 @@ class EventTap {
         guard let val = axAttribute(element, kAXSizeAttribute),
               CFGetTypeID(val) == AXValueGetTypeID()
         else { return nil }
+        // Safe: CFTypeID confirmed to be AXValue above.
+        let axValue = val as! AXValue
         var size = CGSize.zero
-        guard AXValueGetValue(val as! AXValue, .cgSize, &size) else { return nil }
+        guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
         return size
     }
 
@@ -619,8 +628,10 @@ class EventTap {
             var parent: AnyObject?
             guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success
             else { break }
-            guard let parentElement = parent as! AXUIElement? else { break }
-            current = parentElement
+            guard let parentObject = parent,
+                  CFGetTypeID(parentObject) == AXUIElementGetTypeID() else { break }
+            // Safe: CFTypeID confirmed to be AXUIElement above.
+            current = parentObject as! AXUIElement
         }
         return nil
     }
