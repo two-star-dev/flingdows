@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!--
+  Flingdows drives windows exclusively through the Accessibility API
+  (AXUIElement / AXIsProcessTrusted), not Apple Events / AppleScript.
+  The broad com.apple.security.automation.apple-events entitlement was
+  removed: it grants the ability to send Apple Events to (script) other
+  applications, which this app never does, so it was unused excess
+  privilege. Accessibility access is gated separately by TCC at runtime
+  and surfaced via NSAccessibilityUsageDescription in Info.plist.
+-->
 <dict>
-    <key>com.apple.security.automation.apple-events</key>
-    <true/>
 </dict>
 </plist>
